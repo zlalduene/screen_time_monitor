@@ -15,6 +15,14 @@ class MonitorApi {
     return MonitorSnapshot.fromMap(raw);
   }
 
+  /// 完整的亮屏 / 息屏记录（时间倒序，最多 30 天）。
+  static Future<List<ScreenEventItem>> history() async {
+    final raw = await _channel.invokeListMethod<dynamic>('history') ?? const [];
+    return raw
+        .map((e) => ScreenEventItem.fromMap((e as Map).cast<String, dynamic>()))
+        .toList();
+  }
+
   static Future<void> startMonitor() async {
     await _channel.invokeMethod<bool>('startMonitor');
   }
@@ -124,15 +132,26 @@ class Overview {
 class ScreenEventItem {
   final bool on;
   final DateTime at;
-  final Duration? gap;
 
-  const ScreenEventItem({required this.on, required this.at, this.gap});
+  /// 该状态的持续时长：亮屏到下一次息屏 / 息屏到下一次亮屏。
+  final Duration duration;
+
+  /// 是否是最后一条（还没结束，时长按当前时刻算）。
+  final bool ongoing;
+
+  const ScreenEventItem({
+    required this.on,
+    required this.at,
+    required this.duration,
+    required this.ongoing,
+  });
 
   factory ScreenEventItem.fromMap(Map<String, dynamic> map) {
     return ScreenEventItem(
       on: _int(map['type']) == 1,
       at: _date(map['ts']) ?? DateTime.now(),
-      gap: _duration(map['gapMs']),
+      duration: Duration(milliseconds: _int(map['ms'])),
+      ongoing: map['ongoing'] == true,
     );
   }
 }

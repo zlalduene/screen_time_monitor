@@ -39,11 +39,13 @@ class MainActivity : FlutterActivity() {
                         mapOf(
                             "overview" to ScreenTimeline.overview(this),
                             "apps" to MonitorRepository.todayAppUsage(this),
-                            "recent" to ScreenTimeline.recent(this, 20),
+                            "recent" to ScreenTimeline.recent(this, 5),
                             "permissions" to MonitorRepository.permissionStatus(this),
                             "hideFromRecents" to isHiddenFromRecents()
                         )
                     }
+
+                    "history" -> runAsync(result) { ScreenTimeline.history(this) }
 
                     "startMonitor" -> {
                         ScreenEventService.start(this)

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../data/monitor_api.dart';
 import '../theme.dart';
+import 'history_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -191,7 +192,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         else
           _buildAppList(palette, data.apps),
         const SizedBox(height: 28),
-        _buildSectionTitle(palette, '亮屏 / 息屏记录', '最近'),
+        _buildSectionTitle(palette, '亮屏 / 息屏记录', '最近 5 条'),
         const SizedBox(height: 12),
         _buildEventCard(palette, data.recent),
         const SizedBox(height: 28),
@@ -461,7 +462,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (events.isEmpty) {
       return _buildEmptyCard(palette, '暂无亮屏 / 息屏记录');
     }
-    final items = events.take(9).toList();
+    final items = events.take(5).toList();
     return _card(
       palette,
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
@@ -469,50 +470,39 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         children: [
           for (var i = 0; i < items.length; i++) ...[
             if (i > 0) Divider(height: 1, color: palette.line),
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
+            ScreenEventRow(item: items[i], palette: palette),
+          ],
+          Divider(height: 1, color: palette.line),
+          InkWell(
+            onTap: _openHistory,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 13),
               child: Row(
                 children: [
                   Text(
-                    _formatTime(items[i].at),
+                    '查看全部记录',
                     style: TextStyle(
-                      fontSize: 13,
+                      fontSize: 12.5,
                       fontWeight: FontWeight.w600,
-                      color: palette.ink,
-                      fontFeatures: const [FontFeature.tabularFigures()],
+                      color: palette.accent,
                     ),
-                  ),
-                  const SizedBox(width: 14),
-                  Container(
-                    width: 6,
-                    height: 6,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: items[i].on ? palette.accent : palette.inkMuted,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    items[i].on ? '亮屏' : '息屏',
-                    style: TextStyle(fontSize: 12.5, color: palette.inkMuted),
                   ),
                   const Spacer(),
-                  if (items[i].on && items[i].gap != null)
-                    Text(
-                      '间隔 ${_formatDuration(items[i].gap!)}',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: palette.inkMuted,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
+                  Icon(Icons.chevron_right, size: 17, color: palette.inkMuted),
                 ],
               ),
             ),
-          ],
+          ),
         ],
       ),
     );
+  }
+
+  Future<void> _openHistory() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const HistoryScreen()),
+    );
+    if (mounted) _load(showSpinner: false);
   }
 
   Widget _buildUsagePermissionCard(AppPalette palette) {
@@ -1060,11 +1050,6 @@ class _TimelinePainter extends CustomPainter {
 String _formatDate(DateTime time) {
   const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
   return '${time.month}月${time.day}日 · 周${weekdays[time.weekday - 1]}';
-}
-
-String _formatTime(DateTime time) {
-  String two(int value) => value.toString().padLeft(2, '0');
-  return '${two(time.hour)}:${two(time.minute)}';
 }
 
 String _formatDuration(Duration duration) {

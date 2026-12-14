@@ -25,12 +25,18 @@ object ScreenTimeline {
 
     private const val DAY_MS = 24L * 60L * 60L * 1000L
 
+    /** 历史页最多回溯的天数。 */
+    private const val HISTORY_DAYS = 30
+
+    /** 本地事件保留天数，比历史页更长，保证多天记录不会被清掉。 */
+    private const val RETENTION_DAYS = 90
+
     fun record(context: Context, type: Int, ts: Long) {
         ScreenEventDb.get(context).recordIfChanged(type, ts)
     }
 
     fun prune(context: Context) {
-        ScreenEventDb.get(context).prune(System.currentTimeMillis() - 30 * DAY_MS)
+        ScreenEventDb.get(context).prune(System.currentTimeMillis() - RETENTION_DAYS * DAY_MS)
     }
 
     fun todayStart(now: Long = System.currentTimeMillis()): Long {
@@ -151,24 +157,42 @@ object ScreenTimeline {
         )
     }
 
-    /** 最近的亮 / 息屏记录，附带“本次亮屏距上次息屏”的间隔。 */
+    /** 首页预览：最近 [limit] 条记录（时间倒序）。 */
     fun recent(context: Context, limit: Int): List<Map<String, Any?>> {
-        val events = eventsSince(context, System.currentTimeMillis() - 7 * DAY_MS)
-        val result = ArrayList<Map<String, Any?>>(limit)
-        var previousOff: Long? = null
+        val now = System.currentTimeMillis()
+        val events = timeline(context, now - 2 * DAY_MS, now)
+        return events.takeLast(limit).reversed()
+    }
 
-        for (event in events) {
-            val type = event.first
-            val ts = event.second
-            if (type == ON) {
-                val gap = previousOff?.takeIf { it < ts }?.let { ts - it }
-                result.add(mapOf("type" to ON, "ts" to ts, "gapMs" to gap))
-            } else {
-                previousOff = ts
-                result.add(mapOf("type" to OFF, "ts" to ts, "gapMs" to null))
-            }
+    /**
+     * 完整的亮 / 息屏记录，时间倒序。
+     *
+     * 每条都带上该状态的持续时长：亮屏 → 下一次息屏、息屏 → 下一次亮屏，
+     * 因此息屏那一条的时长就是「这段睡了 / 闲置了多久」。
+     */
+    fun history(context: Context, days: Int = HISTORY_DAYS): List<Map<String, Any?>> {
+        val now = System.currentTimeMillis()
+        return timeline(context, now - days * DAY_MS, now).reversed()
+    }
+
+    /** 事件升序列表，附带该状态的持续时长以及是否仍在进行中。 */
+    private fun timeline(context: Context, sinceMs: Long, now: Long): List<Map<String, Any?>> {
+        val events = eventsSince(context, sinceMs)
+        val result = ArrayList<Map<String, Any?>>(events.size)
+        for (index in events.indices) {
+            val type = events[index].first
+            val ts = events[index].second
+            val end = if (index < events.lastIndex) events[index + 1].second else now
+            result.add(
+                mapOf(
+                    "type" to type,
+                    "ts" to ts,
+                    "ms" to (end - ts).coerceAtLeast(0L),
+                    "ongoing" to (index == events.lastIndex)
+                )
+            )
         }
-        return if (result.size <= limit) result.reversed() else result.subList(result.size - limit, result.size).reversed()
+        return result
     }
 
     private fun overlap(segmentStart: Long, segmentEnd: Long, rangeStart: Long, rangeEnd: Long): Long =

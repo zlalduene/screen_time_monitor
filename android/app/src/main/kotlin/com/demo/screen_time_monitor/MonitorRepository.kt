@@ -2,7 +2,7 @@ package com.demo.screen_time_monitor
 
 import android.app.AppOpsManager
 import android.app.NotificationManager
-import android.app.usage.UsageStats
+import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.graphics.Bitmap
@@ -18,6 +18,16 @@ import java.io.ByteArrayOutputStream
  * 应用使用时长与权限状态查询。
  */
 object MonitorRepository {
+
+    private const val DAY_MS = 24L * 60L * 60L * 1000L
+
+    // UsageEvents 的事件类型。用常量值而不是静态字段，避免低版本 API 引用报错。
+    private const val EVENT_RESUMED = 1 // ACTIVITY_RESUMED / MOVE_TO_FOREGROUND
+    private const val EVENT_PAUSED = 2 // ACTIVITY_PAUSED / MOVE_TO_BACKGROUND
+    private const val EVENT_STOPPED = 23 // ACTIVITY_STOPPED
+    private const val EVENT_SCREEN_NON_INTERACTIVE = 16 // 息屏
+    private const val EVENT_KEYGUARD_SHOWN = 18 // 锁屏
+    private const val EVENT_DEVICE_SHUTDOWN = 26 // 关机
 
     private val iconCache = LruCache<String, String>(64)
 
@@ -73,31 +83,27 @@ object MonitorRepository {
 
     // ------------------------------------------------------------ 应用使用
 
-    /** 今日各应用前台使用时长，按使用时长倒序。 */
+    /**
+     * 今日各应用前台使用时长，按使用时长倒序。
+     *
+     * 不用 queryUsageStats 的日聚合：日聚合要等应用退到后台或系统定时刷盘才落库，
+     * 正在使用的应用时长会一直停在旧值，看起来就“不是实时的”。
+     * 这里改为回放 UsageEvents（进入前台 / 退到后台 / 息屏 / 锁屏 / 关机），
+     * 并把仍在进行中的那一段结算到当前时刻，和系统「健康使用设备」的口径一致。
+     */
     fun todayAppUsage(context: Context, limit: Int = 15): List<Map<String, Any?>> {
         if (!hasUsageAccess(context)) return emptyList()
 
         val now = System.currentTimeMillis()
         val start = ScreenTimeline.todayStart(now)
-        val manager = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-        val stats: List<UsageStats> = try {
-            manager.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start, now) ?: emptyList()
-        } catch (t: Throwable) {
-            emptyList()
-        }
+        // 多回看一天，才能知道零点时哪个应用已经在前台。
+        val totals = foregroundTotals(context, start - DAY_MS, start, now)
 
         val packageManager = context.packageManager
-        val totals = HashMap<String, Long>()
-        for (stat in stats) {
-            val packageName = stat.packageName ?: continue
-            if (packageName == context.packageName) continue
-            val time = stat.totalTimeInForeground
-            if (time <= 0) continue
-            totals[packageName] = maxOf(totals[packageName] ?: 0L, time)
-        }
-
         val result = ArrayList<Map<String, Any?>>()
         for ((packageName, totalMs) in totals) {
+            if (packageName == context.packageName) continue
+            if (totalMs <= 0) continue
             val appInfo = try {
                 packageManager.getApplicationInfo(packageName, 0)
             } catch (t: Throwable) {
@@ -120,6 +126,63 @@ object MonitorRepository {
             )
         }
         return result.sortedByDescending { (it["ms"] as? Long) ?: 0L }.take(limit)
+    }
+
+    /** 回放事件流，统计 [start, now] 区间内每个应用处于前台的总时长。 */
+    private fun foregroundTotals(
+        context: Context,
+        queryFrom: Long,
+        start: Long,
+        now: Long
+    ): Map<String, Long> {
+        val totals = HashMap<String, Long>()
+        // 支持分屏等多应用同时在前台，所以这里是一组而不是单个包名。
+        val foreground = LinkedHashMap<String, Long>()
+
+        fun accumulate(packageName: String, from: Long, to: Long) {
+            val begin = maxOf(from, start)
+            val end = minOf(to, now)
+            if (end > begin) totals[packageName] = (totals[packageName] ?: 0L) + (end - begin)
+        }
+
+        fun closeAll(at: Long) {
+            for ((packageName, since) in foreground) accumulate(packageName, since, at)
+            foreground.clear()
+        }
+
+        try {
+            val manager = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+            val buffer = UsageEvents.Event()
+            val cursor = manager.queryEvents(queryFrom, now)
+            while (cursor.hasNextEvent()) {
+                cursor.getNextEvent(buffer)
+                val ts = buffer.timeStamp
+                val packageName = buffer.packageName ?: ""
+                when (buffer.eventType) {
+                    EVENT_RESUMED -> {
+                        if (packageName.isEmpty()) continue
+                        foreground[packageName]?.let { accumulate(packageName, it, ts) }
+                        foreground[packageName] = ts
+                    }
+
+                    EVENT_PAUSED, EVENT_STOPPED -> {
+                        if (packageName.isEmpty()) {
+                            closeAll(ts)
+                        } else {
+                            foreground.remove(packageName)?.let { accumulate(packageName, it, ts) }
+                        }
+                    }
+
+                    // 息屏、锁屏、关机都会让应用离开前台。
+                    EVENT_SCREEN_NON_INTERACTIVE, EVENT_KEYGUARD_SHOWN, EVENT_DEVICE_SHUTDOWN ->
+                        closeAll(ts)
+                }
+            }
+            closeAll(now)
+        } catch (t: Throwable) {
+            // 读不到事件时返回已统计到的部分
+        }
+        return totals
     }
 
     private fun loadIconBase64(context: Context, packageName: String): String? {
